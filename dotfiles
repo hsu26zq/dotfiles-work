@@ -1,0 +1,43 @@
+#!/bin/bash
+# dotfiles: type it, pick a number.
+# Everything else is locked in all.locked. This script asks for your password and unlocks it.
+# How to do the same by hand: see README.md
+start() {
+    REPO=$(dirname "$(realpath "${BASH_SOURCE[0]}")"); export REPO
+    local code="$HOME/.local/share/dotfiles/home/code/main.sh" key="$HOME/.config/dotfiles/key.txt" age i c need=() before=''
+    [ -s "$code" ] && [ -s "$key" ] && exec bash "$code" "$@"
+    case "${1:-}" in --*) [ -s "$key" ] || return 0 ;; esac      # nobody there who could type the password
+
+    umask 077
+    BOOT=$(mktemp -d); export BOOT
+    trap 'rm -rf "$BOOT"' EXIT
+    for c in curl tar gzip; do command -v $c >/dev/null || need+=("$c"); done
+    if [ ${#need[@]} -gt 0 ]; then
+        echo "This machine is missing: ${need[*]}. Installing..."
+        [ "$EUID" = 0 ] || before=sudo
+        if command -v dnf >/dev/null; then $before dnf install -y -q "${need[@]}"
+        else $before apt-get update -qq; $before apt-get install -y -qq "${need[@]}"; fi >/dev/null 2>&1 || { echo "That did not work. Please install them yourself."; return 1; }
+        printf '%s\n' "${need[@]}" >"$BOOT/packages"
+    fi
+
+    # age is the program that locks and unlocks
+    case "$(uname -m)" in x86_64) i=amd64 ;; aarch64) i=arm64 ;; *) echo "I don't know this kind of machine: $(uname -m)"; return 1 ;; esac
+    curl -fsSL "https://dl.filippo.io/age/latest?for=linux/$i" | tar -xz -C "$BOOT" || { echo "Could not download age. Is there internet?"; return 1; }
+    age="$BOOT/age/age"
+
+    if [ -s "$key" ]; then cp "$key" "$BOOT/key.txt"
+    else
+        echo; echo "Password for these dotfiles:"
+        for i in 1 2 3; do
+            "$age" -d -o "$BOOT/key.txt" "$REPO/key.locked" && [ -s "$BOOT/key.txt" ] && break
+            rm -f "$BOOT/key.txt"; echo "That was not the password."
+        done
+        [ -s "$BOOT/key.txt" ] || return 1
+    fi
+    mkdir "$BOOT/all"
+    "$age" -d -i "$BOOT/key.txt" "$REPO/all.locked" | tar -xzf - -C "$BOOT/all" && [ -s "$BOOT/all/code/main.sh" ] || { echo "Could not unlock all.locked."; return 1; }
+    umask 022
+    bash "$BOOT/all/code/main.sh" "$@"
+}
+start "$@"
+exit
