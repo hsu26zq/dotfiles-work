@@ -1,7 +1,6 @@
 #!/bin/bash
 # dotfiles: type it, pick a number.
 # Everything else is locked in all.locked. This script asks for your password and unlocks it.
-# How to do the same by hand: see README.md
 start() {
     REPO=$(dirname "$(realpath "${BASH_SOURCE[0]}")"); export REPO
     local code="$HOME/.local/share/dotfiles/home/code/main.sh" key="$HOME/.config/dotfiles/key.txt" age i c need=() before=''
