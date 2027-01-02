@@ -1,0 +1,98 @@
+#!/bin/bash
+# dotfiles: type it, pick a number.
+# Everything else is locked in the hidden folder .locked. This script asks for your password and unlocks it.
+start() {
+    REPO=$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" && pwd); export REPO
+    local home="$HOME/.local/share/dotfiles/home" key="$HOME/.config/dotfiles/key.txt" run=bash mac='' age i c need=() before='' b
+    local code="$home/code/main.sh"
+    case "$OSTYPE" in darwin*) mac=1 ;; esac
+    if [ -n "$mac" ]; then mac_path || [ "${1:-}" = --start-test ] || case "${1:-}" in --*) return 0 ;; *) mac_basics || return 1 ;; esac; run=$(type -P bash); fi
+    if [ -s "$code" ] && [ -s "$key" ]; then
+        [ -s "$home/layout" ] && exec "$run" "$code" "$@"
+        case "${1:-}" in --claude|--chat|--notes) exec "$run" "$code" "$@" ;; esac      # the old layout: the next sync changes it
+    fi
+    [ "${1:-}" = --start-test ] || case "${1:-}" in --*) [ -s "$key" ] || return 0 ;; esac      # nobody there who could type the password
+
+    umask 077
+    BOOT=$(mktemp -d); export BOOT
+    trap 'rm -rf "$BOOT"' EXIT
+    [ -z "${MAC_NEW:-}" ] || printf '%s\n' $MAC_NEW >"$BOOT/brew"
+    if [ -z "$mac" ]; then
+        for c in curl tar gzip; do command -v $c >/dev/null || need+=("$c"); done
+        if [ ${#need[@]} -gt 0 ]; then
+            echo "This machine is missing: ${need[*]}. Installing..."
+            [ "$EUID" = 0 ] || before=sudo
+            if command -v dnf >/dev/null; then $before dnf install -y -q "${need[@]}"
+            else $before apt-get update -qq; $before apt-get install -y -qq "${need[@]}"; fi >/dev/null 2>&1 || { echo "That did not work. Please install them yourself."; return 1; }
+            printf '%s\n' "${need[@]}" >"$BOOT/packages"
+        fi
+    fi
+
+    # age is the program that locks and unlocks
+    if [ -n "$mac" ]; then age=$(type -P age)
+    else
+        case "$(uname -m)" in x86_64) i=amd64 ;; aarch64) i=arm64 ;; *) echo "I don't know this kind of machine: $(uname -m)"; return 1 ;; esac
+        curl -fsSL "https://dl.filippo.io/age/latest?for=linux/$i" | tar -xz -C "$BOOT" || { echo "Could not download age. Is there internet?"; return 1; }
+        age="$BOOT/age/age"
+    fi
+    if [ "${1:-}" = --start-test ]; then "$age" --version >/dev/null && head -n 1 "$REPO/.locked/all" | grep -q 'BEGIN AGE' && echo "The start works on this system."; return; fi
+
+    if [ -s "$key" ]; then cp "$key" "$BOOT/key.txt"
+    else
+        echo; echo "Password for these dotfiles:"
+        for i in 1 2 3; do
+            "$age" -d -o "$BOOT/key.txt" "$REPO/.locked/key" && [ -s "$BOOT/key.txt" ] && break
+            rm -f "$BOOT/key.txt"; echo "That was not the password."
+        done
+        if [ ! -s "$BOOT/key.txt" ] && [ -f "$REPO/.locked/recovery" ]; then
+            echo; echo "Or the ten recovery words from your paper:"
+            "$age" -d -o "$BOOT/key.txt" "$REPO/.locked/recovery" || rm -f "$BOOT/key.txt"
+        fi
+        [ -s "$BOOT/key.txt" ] || return 1
+    fi
+    mkdir "$BOOT/all"
+    if ! "$age" -d -i "$BOOT/key.txt" "$REPO/.locked/all" 2>/dev/null | tar -xzf - -C "$BOOT/all" 2>/dev/null; then
+        # another machine changed the key, and locked the new one for this machine
+        [ -f "$REPO/.locked/next" ] && "$age" -d -i "$HOME/.ssh/id_ed25519" "$REPO/.locked/next" >"$BOOT/key.txt" 2>/dev/null &&
+            "$age" -d -i "$BOOT/key.txt" "$REPO/.locked/all" 2>/dev/null | tar -xzf - -C "$BOOT/all" && install -m 600 "$BOOT/key.txt" "$key"
+    fi
+    [ -s "$BOOT/all/code/main.sh" ] || { echo "Could not unlock the files. The key does not fit."; return 1; }
+    umask 022
+    "$run" "$BOOT/all/code/main.sh" "$@"
+}
+
+# The Mac has very old versions of bash and the other basic programs. Homebrew brings new ones, only dotfiles uses them.
+MAC_NEEDS="bash coreutils findutils gnu-sed gnu-tar gawk grep flock age"
+mac_path() {   # true = everything is there
+    local p=/opt/homebrew f; [ -d $p ] || p=/usr/local
+    PATH="$p/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+    for f in coreutils findutils gnu-sed gnu-tar gawk grep; do PATH="$p/opt/$f/libexec/gnubin:$PATH"; done
+    export PATH
+    for f in $MAC_NEEDS; do [ -e "$p/opt/$f" ] || return 1; done
+}
+mac_basics() {
+    local f
+    if ! command -v brew >/dev/null; then
+        echo "First Homebrew, it brings the programs for the Mac. It asks for the password of this Mac."
+        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" || return 1
+        mac_path
+    fi
+    MAC_NEW=''; for f in $MAC_NEEDS; do brew list --formula "$f" >/dev/null 2>&1 || MAC_NEW="$MAC_NEW $f"; done
+    local log p all=0 k i b w t dir=/opt/homebrew; w=$(tput cols 2>/dev/null || echo 60); log=$(mktemp); [ -d $dir ] || dir=/usr/local
+    for f in $MAC_NEW; do all=$((all+1)); done
+    HOMEBREW_NO_ENV_HINTS=1 HOMEBREW_NO_ASK=1 brew install -q --formula $MAC_NEW >"$log" 2>&1 & p=$!
+    trap 'kill $p 2>/dev/null; exit 130' INT
+    while kill -0 $p 2>/dev/null; do      # a green bar
+        k=0; for f in $MAC_NEW; do [ ! -e "$dir/opt/$f" ] || k=$((k+1)); done
+        t="$k of $all · the basics"; i=$(((w - ${#t}) / 2)); [ $i -gt 0 ] || i=0
+        b=$(printf '%*s%s%*s' $i '' "$t" $((w - i - ${#t})) ''); i=$((k * w / all))
+        [ ! -t 1 ] || printf '\r\033[1;30;42m%s\033[0m\033[1;97;48;5;240m%s\033[0m' "${b:0:$i}" "${b:$i}"
+        sleep 1
+    done
+    trap - INT; [ ! -t 1 ] || printf '\r\033[K'
+    wait $p || { tail -n 5 "$log"; rm -f "$log"; echo "Homebrew could not install:$MAC_NEW"; return 1; }
+    rm -f "$log"
+    hash -r; mac_path || { echo "Something is still missing. Try again."; return 1; }
+}
+start "$@"
+exit
